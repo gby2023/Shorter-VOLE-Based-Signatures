@@ -1,0 +1,502 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3e2d66746b0da836e545dc35513a76d2fcdfcd33..04c24da63c353b9a4899190182ecc01f9cf1bb0e 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -174,3 +174,8 @@ set(VOLE_SRCS_AVX2
+         src/vole_parameters_avx2.c
++        src/new_modeling_transform_avx2.c
++        src/new_modeling_l1_transform_avx2.c
++        src/new_modeling_l5_reconstruction_avx2.c
++        src/new_modeling_l3_reconstruction_avx2.c
+ )
++
+ # -maes: sdith_prng_avx2.c fuses aes128 row generation with the gf128 reduction,
+@@ -192,3 +197,55 @@ endif ()
+ target_link_libraries(vole sha3 aes m)
++target_include_directories(vole PRIVATE src)
+ 
++# Build the SD modeling and encoding.
++# GGM, BAVC, leaf commitments, VOLE, consistency checks and PoW stay upstream.
++set(NEW_MODELING_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src")
++if(NOT EXISTS "${NEW_MODELING_SOURCE_DIR}/new_modeling_encoding.hpp")
++    message(FATAL_ERROR "Missing src/new_modeling_encoding.hpp")
++endif()
++option(NEW_MODELING_ENABLE_PROFILE "Source phase timers (keep OFF for production benchmarks)" OFF)
++add_library(new_modeling OBJECT src/new_modeling_relation.cpp src/new_modeling_profile.cpp)
++set_target_properties(new_modeling PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
++target_include_directories(new_modeling PRIVATE src lib/sha3 "${NEW_MODELING_SOURCE_DIR}")
++if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
++    target_compile_options(new_modeling PRIVATE -fconstexpr-ops-limit=1000000000)
++elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
++    target_compile_options(new_modeling PRIVATE -fconstexpr-steps=100000000)
++endif()
++if(USE_REFERENCE_CODE_ONLY)
++    target_compile_definitions(new_modeling PRIVATE ONLY_REF_IMPLEMENTATION)
++endif()
++target_sources(vole PRIVATE $<TARGET_OBJECTS:new_modeling> src/new_modeling_parameters.c)
++if(NEW_MODELING_ENABLE_PROFILE)
++    target_compile_definitions(vole PRIVATE NEW_MODELING_ENABLE_PROFILE)
++    target_compile_definitions(new_modeling PRIVATE NEW_MODELING_ENABLE_PROFILE)
++endif()
++set_target_properties(vole PROPERTIES LINKER_LANGUAGE CXX)
++
++option(BUILD_NEW_MODELING_CHECKS "Build SD correctness checks and benchmark" ON)
++if(BUILD_NEW_MODELING_CHECKS)
++    enable_testing()
++    add_executable(new_modeling_check test/new_modeling_check.cpp test/testlib/testlib.cpp)
++    if(X86_LINUX AND NOT USE_REFERENCE_CODE_ONLY)
++        target_sources(new_modeling_check PRIVATE test/new_modeling_oracles.c)
++    endif()
++    set_target_properties(new_modeling_check PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED YES)
++    target_include_directories(new_modeling_check PRIVATE src lib lib/sha3 "${NEW_MODELING_SOURCE_DIR}")
++    target_compile_definitions(new_modeling_check PRIVATE SDITH_KAT_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/kat_r3")
++    target_link_libraries(new_modeling_check vole)
++    if(USE_REFERENCE_CODE_ONLY)
++        target_compile_definitions(new_modeling_check PRIVATE ONLY_REF_IMPLEMENTATION)
++    endif()
++    if(NEW_MODELING_ENABLE_PROFILE)
++        target_compile_definitions(new_modeling_check PRIVATE NEW_MODELING_ENABLE_PROFILE)
++    endif()
++    add_test(NAME new_modeling_fixed_checks COMMAND new_modeling_check)
++endif()
++add_executable(bench_sdith test/bench_sdith.c)
++target_link_libraries(bench_sdith vole)
++target_compile_definitions(bench_sdith PRIVATE CAT1B)
++target_include_directories(bench_sdith PRIVATE src)
++if(NEW_MODELING_ENABLE_PROFILE)
++    target_compile_definitions(bench_sdith PRIVATE NEW_MODELING_ENABLE_PROFILE)
++endif()
+ 
+@@ -226,7 +283,2 @@ target_include_directories(bench_leaf_seed_4x PRIVATE ${test_incs})
+ 
+-add_executable(bench_sdith test/bench_sdith.c)
+-target_link_libraries(bench_sdith vole)
+-target_compile_definitions(bench_sdith PRIVATE CAT1B)
+-target_include_directories(bench_sdith PRIVATE ${test_incs} src)
+-
+ foreach (category ${PARAMS_CATEGORIES})
+@@ -282,2 +334,3 @@ add_test(unittest unittest)
+ add_test(mini_kat mini_kat)
++set_tests_properties(mini_kat PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+ 
+@@ -381,6 +434,6 @@ if (BUILD_KATS)
+     # disagree with the library, which happens every time the parameters are retuned.
+-    set(KAT_TEMPLATE_DIR ${CMAKE_SOURCE_DIR}/kat/sdith_cat1_short)
++    set(KAT_TEMPLATE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/kat/sdith_cat1_short)
+     set(KAT_TEMPLATE_SRCS PQCgenKAT_sign.c rng.c rng.h sign.c)
+ 
+-    add_executable(kat_api_gen kat/kat_api_gen.c)
++    add_executable(kat_api_gen ${CMAKE_CURRENT_SOURCE_DIR}/kat/kat_api_gen.c)
+     target_link_libraries(kat_api_gen vole)
+diff --git a/src/gf192_avx2.c b/src/gf192_avx2.c
+index 1080de206bd0544cb0d1010c3a0c5596ba9ae5eb..bd968795f06c07bf04e8ed2ee7a005c9d5a02dc2 100644
+--- a/src/gf192_avx2.c
++++ b/src/gf192_avx2.c
+@@ -352 +352,3 @@ EXPORT void gf192_flambda_echelon_pow2_avx(uint64_t k, flambda_t* res, const fla
+ 
++
++#include "new_modeling_fold_coefficients.inc"
+diff --git a/src/gf256_avx2.c b/src/gf256_avx2.c
+index 026cc49b9dc525986a1566385187a4cbea00825d..544fc52dc5b03636bb4092366d994e5910cb049b 100644
+--- a/src/gf256_avx2.c
++++ b/src/gf256_avx2.c
+@@ -401 +401,3 @@ EXPORT void gf256_flambda_echelon_pow2_avx(uint64_t k, flambda_t* res, const fla
+ 
++
++#include "new_modeling_indexed_evaluation.inc"
+diff --git a/src/matrix_vector_products_f2.c b/src/matrix_vector_products_f2.c
+old mode 100755
+new mode 100644
+diff --git a/src/matrix_vector_products_f2_avx2.c b/src/matrix_vector_products_f2_avx2.c
+old mode 100755
+new mode 100644
+index 3aab79f3c5ce5d723db4abe1177feac77d0e54de..b5a7e53ca654743c764f5a95a74345d20bc071b5
+--- a/src/matrix_vector_products_f2_avx2.c
++++ b/src/matrix_vector_products_f2_avx2.c
+@@ -490 +490,3 @@ EXPORT void bitvec_cascade_xor_to_avx2(uint64_t bytelen, void* c, void* b, const
+ }
++
++#include "new_modeling_reconstruction_ops.inc"
+diff --git a/src/sdith_prng_avx2.c b/src/sdith_prng_avx2.c
+index 0ee0dac2a076c2c19d6341b7d0d3428d80f9488d..a32587342ea6cc19c673b6cc9b9cff26a4a4811d 100644
+--- a/src/sdith_prng_avx2.c
++++ b/src/sdith_prng_avx2.c
+@@ -898 +898,3 @@ DEFINE_KEYGEN_RNG_NEXT_U32(keygen_rng_next_u32_rijndael256_avx, keygen_rng_rijnd
+                            rijndael256_ctrle_nocarry_nblocks_avx2)
++
++#include "new_modeling_fold_rows.inc"
+diff --git a/src/sdith_signature.c b/src/sdith_signature.c
+index 7cd2a3fa2b57ab03334f8fc37258897263cadb9c..55231c294b5fd486873b290ee5fdaaeb2e02ee30 100644
+--- a/src/sdith_signature.c
++++ b/src/sdith_signature.c
+@@ -3,2 +3,4 @@
+ #include "ggm.h"
++#include "new_modeling_relation.h"
++#include "new_modeling_profile.h"
+ #include "math.h"
+@@ -49,3 +51,3 @@ void compute_extended_parameters(extended_parameters_t* res, const signature_par
+   res->rsd_npw = sig_params->rsd_n / sig_params->rsd_w;  // exact division
+-  res->rsd_codim = compute_rsd_codim(res->rsd_n, res->rsd_w);
++  res->rsd_codim = sig_params->rsd_codim ? sig_params->rsd_codim : compute_rsd_codim(res->rsd_n, res->rsd_w);
+   res->proofow_w = sig_params->proofow_w;
+@@ -69,3 +71,10 @@ void compute_extended_parameters(extended_parameters_t* res, const signature_par
+   res->degree = res->mux_depth > 2 ? res->mux_depth : 2;
+-  res->num_inputs_pairs = mux_inputs * res->rsd_w;
++  res->num_relation_challenges = res->rsd_w;
++  if (sig_params->encoding_eta) {
++    CREQUIRE(new_modeling_check_profile(sig_params), "unsupported SD modeling profile");
++    res->mux_inputs = sig_params->encoding_eta;
++    res->degree = sig_params->encoding_degree;
++    res->num_relation_challenges *= new_modeling_memberships(sig_params->encoding_eta);
++  }
++  res->num_inputs_pairs = res->mux_inputs * res->rsd_w;
+   res->num_cchk_pairs = vole_consistency_check_matrix_nrows(&res->vole_params);
+@@ -120,5 +129,5 @@ EXPORT uint64_t sdith_signature_tmp_bytes(const signature_parameters* sig_params
+   COMP_SPACE_MAP_ALIGNED(uint8_t*, inputs_f, 32, par.lambda_bytes * 2 * par.num_inputs_pairs);
+-  COMP_SPACE_MAP_ALIGNED(uint8_t*, chall_unitary, 32, par.lambda_bytes* par.rsd_w);
++  COMP_SPACE_MAP_ALIGNED(uint8_t*, chall_unitary, 32, par.lambda_bytes* par.num_relation_challenges);
+   COMP_SPACE_MAP_ALIGNED(uint8_t*, chall_a, 32, par.lambda_bytes* par.rsd_codim_limbs);
+-  COMP_SPACE_MAP_ALIGNED(uint8_t*, chall_a_H, 32, par.lambda_bytes* par.rsd_n);
++  COMP_SPACE_MAP_ALIGNED(uint8_t*, chall_a_H, 32, sig_params->encoding_eta==11?0:par.lambda_bytes*par.rsd_n);
+   COMP_SPACE_MAP_ALIGNED(uint8_t*, chall_a_y, 32, par.lambda_bytes);
+@@ -133,3 +142,5 @@ EXPORT uint64_t sdith_signature_tmp_bytes(const signature_parameters* sig_params
+   COMP_SPACE_MAP_CALL(
+-      prover_cst_mux_circuit_ct_ref_tmp_bytes(&par.vole_params, par.mux_depth, par.mux_arities, par.rsd_npw));
++      (sig_params->encoding_eta ? 0 : prover_cst_mux_circuit_ct_ref_tmp_bytes(&par.vole_params, par.mux_depth, par.mux_arities, par.rsd_npw)));
++  COMP_SPACE_MAP_CALL(new_modeling_tmp_bytes(sig_params));
++  COMP_SPACE_MAP_CALL(new_modeling_fold_relation_tmp_bytes(sig_params));
+   COMP_SPACE_MAP_CALL(estimate_topen_tmp_bytes(par.tau, par.kappa));
+@@ -154,3 +165,3 @@ EXPORT uint64_t sdith_secret_key_bytes(const signature_parameters* sig_params) {
+   const uint64_t rsd_w = sig_params->rsd_w;
+-  const uint64_t rsd_codim = compute_rsd_codim(sig_params->rsd_n, sig_params->rsd_w);
++  const uint64_t rsd_codim = sig_params->rsd_codim ? sig_params->rsd_codim : compute_rsd_codim(sig_params->rsd_n, sig_params->rsd_w);
+   const uint64_t rsd_codim_bytes = (rsd_codim + 7) >> 3;
+@@ -160,3 +171,3 @@ EXPORT uint64_t sdith_secret_key_bytes(const signature_parameters* sig_params) {
+   }
+-  const uint64_t skey_encoded_solution_bytes = (rsd_w * mux_inputs + 7) >> 3;
++  const uint64_t skey_encoded_solution_bytes = (rsd_w * (sig_params->encoding_eta ? sig_params->encoding_eta : mux_inputs) + 7) >> 3;
+   return lambda_bytes + skey_encoded_solution_bytes + rsd_codim_bytes;
+@@ -167,3 +178,3 @@ EXPORT uint64_t sdith_public_key_bytes(const signature_parameters* sig_params) {
+   const uint64_t lambda_bytes = lambda >> 3;
+-  const uint64_t rsd_codim = compute_rsd_codim(sig_params->rsd_n, sig_params->rsd_w);
++  const uint64_t rsd_codim = sig_params->rsd_codim ? sig_params->rsd_codim : compute_rsd_codim(sig_params->rsd_n, sig_params->rsd_w);
+   ;
+@@ -276,2 +287,6 @@ EXPORT void sdith_keygen(const signature_parameters* sig_params,  //
+ 
++  if (sig_params->encoding_eta) {
++    new_modeling_keygen(sig_params, &par.vole_params, pkey_full_y,
++                    sk.skey_encoded_solution, skey_seed, pk.pkey_seed);
++  } else {
+   // H is not materialised: it is the public key, recoverable from pkey_seed.
+@@ -290,2 +305,3 @@ EXPORT void sdith_keygen(const signature_parameters* sig_params,  //
+ 
++  }
+   memcpy(pk.pkey_y, pkey_full_y, par.rsd_codim_bytes);
+@@ -303,2 +319,3 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+                        uint8_t* tmp_space) {
++  NEW_MODELING_PROFILE_BEGIN(NEW_MODELING_PROFILE_SIGN);
+   extended_parameters_t par;
+@@ -327,5 +344,5 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+   TMP_SPACE_MAP_ALIGNED(uint8_t*, inputs_f, 32, par.lambda_bytes * 2 * par.num_inputs_pairs);
+-  TMP_SPACE_MAP_ALIGNED(uint8_t*, chall_unitary, 32, par.lambda_bytes* par.rsd_w);
++  TMP_SPACE_MAP_ALIGNED(uint8_t*, chall_unitary, 32, par.lambda_bytes* par.num_relation_challenges);
+   TMP_SPACE_MAP_ALIGNED(uint8_t*, chall_a, 32, par.lambda_bytes* par.rsd_codim_limbs);
+-  TMP_SPACE_MAP_ALIGNED(uint8_t*, chall_a_H, 32, par.lambda_bytes* par.rsd_n);
++  TMP_SPACE_MAP_ALIGNED(uint8_t*, chall_a_H, 32, sig_params->encoding_eta==11?0:par.lambda_bytes*par.rsd_n);
+   TMP_SPACE_MAP_ALIGNED(uint8_t*, chall_a_y, 32, par.lambda_bytes);
+@@ -340,3 +357,5 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+   TMP_SPACE_MAP_CALL(
+-      prover_cst_mux_circuit_ct_ref_tmp_bytes(&par.vole_params, par.mux_depth, par.mux_arities, par.rsd_npw));
++      (sig_params->encoding_eta ? 0 : prover_cst_mux_circuit_ct_ref_tmp_bytes(&par.vole_params, par.mux_depth, par.mux_arities, par.rsd_npw)));
++  TMP_SPACE_MAP_CALL(new_modeling_tmp_bytes(sig_params));
++  TMP_SPACE_MAP_CALL(new_modeling_fold_relation_tmp_bytes(sig_params));
+   TMP_SPACE_MAP_CALL(estimate_topen_tmp_bytes(par.tau, par.kappa));
+@@ -368,2 +387,3 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+ 
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_COMMIT);
+   // round 1 hash: prefix, hash_com(ggm), aux(corr_terms) :=> cchk matrix.
+@@ -422,2 +442,3 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+ 
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_CORRELATION);
+   //  generate the batching challenge points
+@@ -426,4 +447,12 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+   par.vole_params.xof.xof_finalize_and_output(&chall_rng, chall_a, par.lambda_bytes * par.rsd_codim_limbs);
+-  par.vole_params.xof.xof_output(&chall_rng, chall_unitary, par.lambda_bytes * par.rsd_w);
+-
++  par.vole_params.xof.xof_output(&chall_rng, chall_unitary, par.lambda_bytes * par.num_relation_challenges);
++
++  NEW_MODELING_PROFILE_START(matrix_timer);
++  if (sig_params->encoding_eta==11) {
++    new_modeling_fold_for_relation(sig_params,&par.vole_params,chall_a_y,chall_a,
++        sk.pkey_seed,sk.pkey_y,tmp_space);
++  } else if (sig_params->encoding_eta) {
++    new_modeling_fold_matrix(sig_params, &par.vole_params, chall_a_H, chall_a_y, chall_a,
++                         sk.pkey_seed, sk.pkey_y);
++  } else {
+   rsd_public_key_times_challenge_ref(                         //
+@@ -434,2 +463,5 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+ 
++  }
++
++  NEW_MODELING_PROFILE_END(matrix_timer, NEW_MODELING_DETAIL_MATRIX);
+   //  evaluate the mux trees
+@@ -437,2 +469,8 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+   par.vole_params.flambda_set(res_f, chall_a_y);
++  if (sig_params->encoding_eta==11) {
++    new_modeling_prove_folded_relation(sig_params,&par.vole_params,res_f,inputs_f,chall_unitary,tmp_space);
++  } else if (sig_params->encoding_eta) {
++    new_modeling_prove_relation(sig_params, &par.vole_params, res_f,
++        inputs_f, chall_a_H, chall_unitary, tmp_space);
++  } else {
+   for (uint64_t i = 0; i < par.rsd_w; i++) {
+@@ -452,2 +490,3 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+   }
++  }
+ #ifdef PARANOIA_CHECK
+@@ -482,2 +521,3 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+ 
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_RELATION);
+   // ----- open delta ------
+@@ -514,2 +554,3 @@ EXPORT void sdith_sign(const signature_parameters* sig_params,       //
+   memset(ggm_sibling_path_zero_start, 0, (par.target_topen - topen) * par.lambda_bytes);
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_OPEN);
+ }
+@@ -540,5 +581,5 @@ EXPORT uint64_t sdith_verify_tmp_bytes(const signature_parameters* sig_params) {
+   COMP_SPACE_MAP_ALIGNED(uint8_t*, inputs_q, 32, par.lambda_bytes* par.num_inputs_pairs);
+-  COMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_unitary, 32, par.lambda_bytes* par.rsd_w);
++  COMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_unitary, 32, par.lambda_bytes* par.num_relation_challenges);
+   COMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_a, 32, par.lambda_bytes* par.rsd_codim_limbs);
+-  COMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_a_H, 32, par.lambda_bytes* par.rsd_n);
++  COMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_a_H, 32, sig_params->encoding_eta==11?0:par.lambda_bytes*par.rsd_n);
+   COMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_a_y, 32, par.lambda_bytes);
+@@ -548,2 +589,4 @@ EXPORT uint64_t sdith_verify_tmp_bytes(const signature_parameters* sig_params) {
+   COMP_SPACE_MAP_ALIGNED(proofow_ctx_t*, pow_ctx, 32, par.vole_params.bytes_of_proofow_ctx());
++  COMP_SPACE_MAP_CALL(new_modeling_tmp_bytes(sig_params));
++  COMP_SPACE_MAP_CALL(new_modeling_fold_relation_tmp_bytes(sig_params));
+   COMP_SPACE_MAP_CALL(estimate_topen_tmp_bytes(par.tau, par.kappa));
+@@ -553,3 +596,3 @@ EXPORT uint64_t sdith_verify_tmp_bytes(const signature_parameters* sig_params) {
+   COMP_SPACE_MAP_CALL(
+-      verifier_cst_mux_circuit_ref_tmp_bytes(&par.vole_params, par.mux_depth, par.mux_arities, par.rsd_npw));
++      (sig_params->encoding_eta ? 0 : verifier_cst_mux_circuit_ref_tmp_bytes(&par.vole_params, par.mux_depth, par.mux_arities, par.rsd_npw)));
+   COMP_SPACE_MAP_CALL(rsd_public_key_times_challenge_tmp_bytes(&par.vole_params, par.rsd_w, par.rsd_n, par.rsd_codim));
+@@ -569,2 +612,3 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+                             uint8_t* tmp_space) {
++  NEW_MODELING_PROFILE_BEGIN(NEW_MODELING_PROFILE_VERIFY);
+   extended_parameters_t par;
+@@ -597,5 +641,5 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+   TMP_SPACE_MAP_ALIGNED(uint8_t*, inputs_q, 32, par.lambda_bytes* par.num_inputs_pairs);
+-  TMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_unitary, 32, par.lambda_bytes* par.rsd_w);
++  TMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_unitary, 32, par.lambda_bytes* par.num_relation_challenges);
+   TMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_a, 32, par.lambda_bytes* par.rsd_codim_limbs);
+-  TMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_a_H, 32, par.lambda_bytes* par.rsd_n);
++  TMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_a_H, 32, sig_params->encoding_eta==11?0:par.lambda_bytes*par.rsd_n);
+   TMP_SPACE_MAP_ALIGNED(uint8_t*, verif_chall_a_y, 32, par.lambda_bytes);
+@@ -605,2 +649,4 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+   TMP_SPACE_MAP_ALIGNED(proofow_ctx_t*, pow_ctx, 32, par.vole_params.bytes_of_proofow_ctx());
++  TMP_SPACE_MAP_CALL(new_modeling_tmp_bytes(sig_params));
++  TMP_SPACE_MAP_CALL(new_modeling_fold_relation_tmp_bytes(sig_params));
+   TMP_SPACE_MAP_CALL(estimate_topen_tmp_bytes(par.tau, par.kappa));
+@@ -610,3 +656,3 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+   TMP_SPACE_MAP_CALL(
+-      verifier_cst_mux_circuit_ref_tmp_bytes(&par.vole_params, par.mux_depth, par.mux_arities, par.rsd_npw));
++      (sig_params->encoding_eta ? 0 : verifier_cst_mux_circuit_ref_tmp_bytes(&par.vole_params, par.mux_depth, par.mux_arities, par.rsd_npw)));
+   TMP_SPACE_MAP_CALL(rsd_public_key_times_challenge_tmp_bytes(&par.vole_params, par.rsd_w, par.rsd_n, par.rsd_codim))
+@@ -625,2 +671,3 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+ 
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_COMMIT);
+   // ----- open delta ------
+@@ -652,2 +699,3 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+ 
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_OPEN);
+   // From Vole perspective, the evaluation point is Delta1 (Delta0 is blockwise, the Grey code of Delta1)
+@@ -686,2 +734,3 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+ 
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_COMMIT);
+   // round 1 hash: prefix, hash_com(ggm), corr_terms :=> cchk matrix.
+@@ -732,2 +781,3 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+ 
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_CORRELATION);
+   //  reconstruct the batching challenge points
+@@ -737,4 +787,12 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+   // note: the chall unitary are only needed if the mux tree contains one non-binary arity
+-  par.vole_params.xof.xof_output(&verif_chall_rng, verif_chall_unitary, par.lambda_bytes * par.rsd_w);
+-
++  par.vole_params.xof.xof_output(&verif_chall_rng, verif_chall_unitary, par.lambda_bytes * par.num_relation_challenges);
++
++  NEW_MODELING_PROFILE_START(matrix_timer);
++  if (sig_params->encoding_eta==11) {
++    new_modeling_fold_for_relation(sig_params,&par.vole_params,verif_chall_a_y,verif_chall_a,
++        pk.pkey_seed,pk.pkey_y,tmp_space);
++  } else if (sig_params->encoding_eta) {
++    new_modeling_fold_matrix(sig_params, &par.vole_params, verif_chall_a_H, verif_chall_a_y, verif_chall_a,
++                         pk.pkey_seed, pk.pkey_y);
++  } else {
+   rsd_public_key_times_challenge_ref(&par.vole_params, par.rsd_w, par.rsd_n, par.rsd_codim,  //
+@@ -742,3 +800,11 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+                                      verif_chall_a, pk.pkey_seed, pk.pkey_y, tmp_space);
++  }
++  NEW_MODELING_PROFILE_END(matrix_timer, NEW_MODELING_DETAIL_MATRIX);
+   par.vole_params.flambda_set(res_q, verif_chall_a_y);
++  if (sig_params->encoding_eta==11) {
++    new_modeling_verify_folded_relation(sig_params,&par.vole_params,res_q,inputs_q,verif_chall_unitary,tmp_space);
++  } else if (sig_params->encoding_eta) {
++    new_modeling_verify_relation(sig_params, &par.vole_params, res_q,
++        inputs_q, verif_chall_a_H, verif_chall_unitary, tmp_space);
++  } else {
+   for (uint64_t i = 0; i < par.rsd_w; i++) {
+@@ -760,2 +826,4 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+ 
++  }
++
+   //  checkzero: reconstruct alpha_1 from alpha_2..alpha_d + VOLE evaluations
+@@ -794,2 +862,3 @@ EXPORT uint8_t sdith_verify(const signature_parameters* sig_params,       //
+ 
++  NEW_MODELING_PROFILE_MARK(NEW_MODELING_PHASE_RELATION);
+   VERIFY_SUCCESS();
+diff --git a/src/sdith_signature.h b/src/sdith_signature.h
+index 59b6e51801e5402957e775eaad16ebae8bfd05db..4538fb2b7a65dca1f981a5a8d607d650b735efc3 100644
+--- a/src/sdith_signature.h
++++ b/src/sdith_signature.h
+@@ -19,2 +19,6 @@ typedef struct signature_parameters_t {
+   proofow_variant_t proofow_variant;
++  /* Zero selects the unchanged upstream mux relation. */
++  uint64_t encoding_eta;
++  uint64_t encoding_degree;
++  uint64_t rsd_codim;
+ } signature_parameters;
+diff --git a/src/vole_private.h b/src/vole_private.h
+index 30d3711f33217e2e29312674b10182774396194e..69f4830e5de9101c45f4b9baf91f4e2c2ed7bacc 100644
+--- a/src/vole_private.h
++++ b/src/vole_private.h
+@@ -233,2 +233,3 @@ typedef struct extended_parameters_t {
+   uint64_t chall_unitary_powers;
++  uint64_t num_relation_challenges;
+   uint64_t degree;
+diff --git a/test/bench_sdith.c b/test/bench_sdith.c
+index d8ccdf248e85f05744ea6aa05650916c8b5b3c57..a8cba1215d69fda8d75f9d0080bc8a976c9f1f42 100644
+--- a/test/bench_sdith.c
++++ b/test/bench_sdith.c
+@@ -1,2 +1,5 @@
++#include "new_modeling_parameters.h"
+ #include <inttypes.h>
++#include <errno.h>
++#include <stdlib.h>
+ #include <string.h>
+@@ -6,2 +9,3 @@
+ #include "sdith_signature.h"
++#include "new_modeling_profile.h"
+ #include "vole_private.h"
+@@ -10,9 +14,2 @@ double get_time() { return (double)clock() / (double)CLOCKS_PER_SEC; }
+ 
+-static int compare_double(const void* a, const void* b) { return *(double*)a > *(double*)b; }
+-
+-static int compare_u64(const void* a, const void* b) {
+-  uint64_t x = *(const uint64_t*)a, y = *(const uint64_t*)b;
+-  return (x > y) - (x < y);
+-}
+-
+ int main(int argc, char** argv) {
+@@ -33,2 +30,30 @@ int main(int argc, char** argv) {
+ #error NO parameter defined
++#endif
++  uint64_t num_sigs = 1000;
++  const char* parameter_name = "CAT1_FAST";
++  int profile = 0;
++  static const struct { const char* name; const signature_parameters* params; } sets[] = {
++    {"CAT1_SHORT", &CAT1_SHORT_PARAMETERS}, {"CAT1_FAST", &CAT1_FAST_PARAMETERS},
++    {"CAT3_SHORT", &CAT3_SHORT_PARAMETERS}, {"CAT3_FAST", &CAT3_FAST_PARAMETERS},
++    {"CAT5_SHORT", &CAT5_SHORT_PARAMETERS}, {"CAT5_FAST", &CAT5_FAST_PARAMETERS},
++    {"NEW_MODELING_CAT1_SHORT", &NEW_MODELING_CAT1_SHORT_PARAMETERS}, {"NEW_MODELING_CAT1_FAST", &NEW_MODELING_CAT1_FAST_PARAMETERS},
++    {"NEW_MODELING_CAT3_SHORT", &NEW_MODELING_CAT3_SHORT_PARAMETERS}, {"NEW_MODELING_CAT3_FAST", &NEW_MODELING_CAT3_FAST_PARAMETERS},
++    {"NEW_MODELING_CAT5_SHORT", &NEW_MODELING_CAT5_SHORT_PARAMETERS}, {"NEW_MODELING_CAT5_FAST", &NEW_MODELING_CAT5_FAST_PARAMETERS},
++    {"NEW_MODELING_CAT3_D3_SHORT", &NEW_MODELING_CAT3_D3_SHORT_PARAMETERS}, {"NEW_MODELING_CAT3_D3_FAST", &NEW_MODELING_CAT3_D3_FAST_PARAMETERS}
++  };
++  for (int i=1;i<argc;++i) {
++    if (!strcmp(argv[i], "--iterations") && i+1<argc) {
++      char* end; errno=0; num_sigs=strtoull(argv[++i], &end, 10);
++      if (errno || *end || !num_sigs || num_sigs>1000000) return 2;
++    } else if (!strcmp(argv[i], "--parameter") && i+1<argc) {
++      const char* name=argv[++i]; int found=0;
++      for (size_t j=0;j<sizeof(sets)/sizeof(sets[0]);++j) {
++        if (!strcmp(name, sets[j].name)) { sig_params=*sets[j].params; parameter_name=sets[j].name; found=1; break; }
++      }
++      if (!found) return 2;
++    } else if (!strcmp(argv[i], "--profile")) profile=1;
++    else { fprintf(stderr,"usage: bench_sdith [--iterations N] [--parameter CAT1_FAST|NEW_MODELING_CAT1_FAST|...] [--profile]\n"); return 2; }
++  }
++#ifndef NEW_MODELING_ENABLE_PROFILE
++  if (profile) { fprintf(stderr,"--profile requires NEW_MODELING_ENABLE_PROFILE=ON\n"); return 2; }
+ #endif
+@@ -69,3 +94,3 @@ int main(int argc, char** argv) {
+   memset(sign_entropy, 0, sign_entropy_bytes);    // put some randomness
+-  memset(keygen_entropy, 0, sign_entropy_bytes);  // put some randomness
++  memset(keygen_entropy, 0, keygen_entropy_bytes);  // put some randomness
+   uint8_t* signature = malloc(sign_bytes);
+@@ -83,4 +108,3 @@ int main(int argc, char** argv) {
+ 
+-  printf("Making an histogram...........:\n");
+-  uint64_t num_sigs = 201;
++  printf("Measuring arithmetic means: %s iterations=%" PRIu64 "\n", parameter_name, num_sigs);
+   double* tsig = malloc(num_sigs * sizeof(double));
+@@ -89,2 +113,5 @@ int main(int argc, char** argv) {
+   uint64_t* cver = malloc(num_sigs * sizeof(uint64_t));
++  if (profile) new_modeling_profile_reset();
++  double total_sig=0, total_ver=0, total_csig=0, total_cver=0;
++  uint64_t wall_sig_ns=0, wall_ver_ns=0;
+   for (uint64_t i = 0; i < num_sigs; i++) {
+@@ -93,6 +120,11 @@ int main(int argc, char** argv) {
+     uint64_t k1 = cpucycles();
++    const uint64_t w1=new_modeling_profile_now();
+     sdith_sign(&sig_params, signature, message, message_bytes, secret_key, sign_entropy, tmp_space);
++    const uint64_t w2=new_modeling_profile_now();
+     uint64_t k2 = cpucycles();
+     double t2 = get_time();
++    const uint64_t w3=new_modeling_profile_now();
+     verif_chk = sdith_verify(&sig_params, signature, message, message_bytes, public_key, tmp_space);
++    const uint64_t w4=new_modeling_profile_now();
++    wall_sig_ns+=w2-w1; wall_ver_ns+=w4-w3;
+     uint64_t k3 = cpucycles();
+@@ -104,13 +136,22 @@ int main(int argc, char** argv) {
+     cver[i] = k3 - k2;
++    total_sig+=tsig[i]; total_ver+=tver[i]; total_csig+=csig[i]; total_cver+=cver[i];
++  }
++  printf("MEAN,%s,%" PRIu64 ",%.9f,%.9f\n",parameter_name,num_sigs,total_sig*1000/num_sigs,total_ver*1000/num_sigs);
++  printf("WALL_MEAN,%s,%" PRIu64 ",%.9f,%.9f\n",parameter_name,num_sigs,(double)wall_sig_ns/num_sigs/1e6,(double)wall_ver_ns/num_sigs/1e6);
++  printf("CYCLE_MEAN,%s,%" PRIu64 ",%s,%.6f,%.6f\n",parameter_name,num_sigs,CPUCYCLES_UNIT,total_csig/num_sigs,total_cver/num_sigs);
++  for (uint64_t i=0;i<num_sigs;++i) {
++    printf("SAMPLE,%s,%" PRIu64 ",%.9f,%.9f,%" PRIu64 ",%" PRIu64 "\n",parameter_name,i+1,tsig[i]*1000,tver[i]*1000,csig[i],cver[i]);
+   }
+-  qsort(tsig, num_sigs, 8, compare_double);
+-  qsort(tver, num_sigs, 8, compare_double);
+-  qsort(csig, num_sigs, sizeof(uint64_t), compare_u64);
+-  qsort(cver, num_sigs, sizeof(uint64_t), compare_u64);
+-  printf("percentile      sig_time     ver_time\n");
+-  for (uint64_t i = 0; i <= 100; i += 10) {
+-    printf("%3" PRId64 "%%            %.6lf     %.6lf\n", i, tsig[i * 2], tver[i * 2]);
++#ifdef NEW_MODELING_ENABLE_PROFILE
++  if (profile) {
++    static const char* stages[]={"commit","correlation","relation","open","matrix","reconstruction","membership","taylor","monomial_dot","horner"};
++    uint64_t times[2*NEW_MODELING_PROFILE_STAGE_COUNT]; new_modeling_profile_snapshot(times);
++    for (unsigned op=0;op<2;++op) {
++      const char* operation=op==0?"sign":"verify";
++      for (unsigned stage=0;stage<NEW_MODELING_PROFILE_STAGE_COUNT;++stage)
++        printf("PROFILE,%s,%s,%s,%" PRIu64 ",%.9f\n",parameter_name,operation,stages[stage],num_sigs,(double)times[op*NEW_MODELING_PROFILE_STAGE_COUNT+stage]/num_sigs/1e6);
++      printf("PROFILE,%s,%s,observed_total,%" PRIu64 ",%.9f\n",parameter_name,operation,num_sigs,(double)(op==0?wall_sig_ns:wall_ver_ns)/num_sigs/1e6);
++    }
+   }
+-  printf("median %s: sign=%" PRIu64 "  verify=%" PRIu64 "\n", CPUCYCLES_UNIT, csig[num_sigs / 2],
+-         cver[num_sigs / 2]);
++#endif
+ 
+diff --git a/test/bench_signature.cpp b/test/bench_signature.cpp
+index 867e83c6c70440761acec5669582dbf1155088a9..df26284254819556df0202052b26d6d5b011c37b 100644
+--- a/test/bench_signature.cpp
++++ b/test/bench_signature.cpp
+@@ -26,6 +26,3 @@
+ 
+-double get_time() {
+-  std::chrono::high_resolution_clock::time_point t = std::chrono::high_resolution_clock::now();
+-  return t.time_since_epoch().count() / 1e9;
+-}
++#include "new_modeling_timer.h"
+ 

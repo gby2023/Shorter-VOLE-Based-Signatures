@@ -1,0 +1,8 @@
+option('enable_profile', type : 'boolean', value : false,
+  description : 'Enable internal segmented profiling timers')
+option('enable_ring_signature', type : 'boolean', value : true,
+  description : 'Build the isolated SD ring-signature prototype and its tests')
+option('enable_ring_profile', type : 'boolean', value : false,
+  description : 'Enable low-overhead stage timers in the isolated ring-signature library')
+option('ring_transcript_precompute', type : 'boolean', value : true,
+  description : 'Cache the immutable public-ring transcript prefix')

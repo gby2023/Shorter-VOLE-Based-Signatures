@@ -1,0 +1,19 @@
+Shorter-VOLE-Based-Signatures
+
+Copyright (c) 2026 Boyuan Gao, Zongyang Zhang, Weihan Li, Jianwei Liu, and Jianting Ning
+The authors' contributions are licensed under the MIT License (see LICENSE).
+
+The PKP and SD ring signature implementations share code derived from
+https://github.com/faest-sign/faest-arch-opt
+Copyright (c) 2023 FAEST Team
+Licensed under the MIT License (see LICENSE).
+
+The SD implementation uses SDitH v3 from https://github.com/sdith/sdith
+Copyright 2026 The SDitH Consortium
+Licensed under the Apache License, Version 2.0 (see sd/SDITH-LICENSE.txt).
+
+The SDitH source excerpts in sd/modeling.patch retain their original license.
+The patch adapts SDitH v3 to our elementary-vector model. The preparation
+script preserves the upstream LICENSE.txt and NOTICE in each build tree.
+
+Third-party components retain their respective licenses.

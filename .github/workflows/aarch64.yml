@@ -1,0 +1,49 @@
+name: AArch64
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  cross-build-and-test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install AArch64 toolchain
+        timeout-minutes: 10
+        run: |
+          # The Azure mirror selected by the hosted runner can occasionally
+          # accept connections without returning package indexes.  Use the
+          # canonical Ubuntu mirror so apt cannot hang on that endpoint.
+          printf '%s\n' 'https://archive.ubuntu.com/ubuntu' \
+            | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+
+          apt_options=(
+            -o Acquire::Retries=3
+            -o Acquire::http::Timeout=30
+            -o Acquire::https::Timeout=30
+          )
+          sudo apt-get "${apt_options[@]}" update
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends \
+            g++-aarch64-linux-gnu ninja-build qemu-user-static python3-pip
+          python3 -m pip install --break-system-packages 'meson>=1.7,<2'
+
+      - name: Configure
+        run: |
+          python3 prepare.py vole "$RUNNER_TEMP/vole"
+          cd "$RUNNER_TEMP/vole"
+          meson setup build_aarch64 --cross-file cross-files/aarch64-linux-gnu.txt --buildtype=release
+
+      - name: Build
+        working-directory: ${{ runner.temp }}/vole
+        run: meson compile -C build_aarch64
+
+      - name: Test under QEMU
+        working-directory: ${{ runner.temp }}/vole
+        run: meson test -C build_aarch64 --print-errorlogs
